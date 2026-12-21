@@ -209,7 +209,7 @@ curl -X POST http://localhost:1933/api/v1/system/wait \
 
 `POST /api/v1/tasks/emit` · 权限：`用户 / 管理员`（非 dev 模式下需租户身份）
 
-为当前认证用户创建持久化的单次 `directory_expire` 任务。任务只作用于当前用户自己的目录，不接受目标账号或目标用户参数。非 dev 模式下，ROOT API key 和不带租户身份的 trusted 请求会被拒绝。`events` 覆盖本人及本人 peer 的事件 memory 日历目录（`YYYY/MM/DD`）；只删除日期完整早于 cutoff 日期的日期目录，cutoff 当天整日保留。`sessions` 覆盖本人的整会话目录（包括 `history` 下的归档），以 best-effort 方式清理且不持外层会话树锁。`all` 展开为当前已实现的全部 scope。
+为当前认证用户创建持久化的单次 `directory_expire` 任务。任务只作用于当前用户自己的目录，不接受目标账号或目标用户参数。非 dev 模式下，ROOT API key 和不带租户身份的 trusted 请求会被拒绝。`events` 覆盖本人及本人 peer 的事件 memory 日历目录（`YYYY/MM/DD`）；事件目录日期沿用消息壁钟日期，清理只删除早于 cutoff 日期前一天的整日目录，cutoff 日期及其前一个 UTC 日期整日保留。`sessions` 覆盖本人的整会话目录（包括 `history` 下的归档），以 best-effort 方式清理且不持外层会话树锁。`all` 展开为当前已实现的全部 scope。
 
 `older_than` 仅接受正整数天（例如 `1d`）；提交时固化 cutoff，worker 重试不会重新计算。任务不维护 TTL 索引，也不依赖内建调度器。完成后通过 `result.scopes.<scope>` 汇总 `scanned`、`deleted`、`skipped`、`failed`（有失败时包含最多 20 条 `errors`）。进度查询和取消复用任务 API。CLI：`ov task emit --task-type directory_expire --args '{"scope":"all","older_than":"1d"}'`。
 
@@ -218,7 +218,7 @@ curl -X POST http://localhost:1933/api/v1/system/wait \
 | 参数 | 位置 | 类型 | 必填 | 默认值 | 说明 |
 |---|---|---|---|---|---|
 | `task_type` | Body | string | 是 | — | 任务类型，当前支持 `directory_expire` |
-| `args` | Body | object | 是 | — | 任务类型对应的参数对象 |
+| `args` | Body | object | 否 | `{}` | 任务类型对应的参数对象 |
 
 `directory_expire` 的 `args` 包含：
 
@@ -250,7 +250,7 @@ curl -X POST http://localhost:1933/api/v1/tasks/emit \
 }
 ```
 
-**返回字段**：HTTP `202`，返回任务记录；后续通过 `result.task_id` 查询或取消。完成结果见“查询单个任务”。请求体顶层及 `args` 中的未知字段会被拒绝而不是静默忽略。错误码：非 dev 模式下 ROOT 或 trusted 请求缺少租户身份返回 `403 PERMISSION_DENIED`；`task_type` 不支持或任务参数非法返回 `400 INVALID_ARGUMENT`；畸形或未知字段按标准校验错误响应返回。
+**返回字段**：HTTP `202`，返回任务记录；后续通过 `result.task_id` 查询或取消。完成结果见“查询单个任务”。请求体顶层及 `args` 中的未知字段会被拒绝而不是静默忽略。错误码：非 dev 模式下 ROOT 返回 `403 PERMISSION_DENIED`；trusted 请求缺少租户身份、`task_type` 不支持或任务参数非法返回 `400 INVALID_ARGUMENT`；畸形或未知字段按标准校验错误响应返回。
 
 ### 查询单个任务
 

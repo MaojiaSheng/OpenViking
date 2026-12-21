@@ -209,7 +209,7 @@ Async APIs return an AGFS-persisted `task_id`. Non-terminal statuses are `pendin
 
 `POST /api/v1/tasks/emit` · Auth: `USER / ADMIN` (non-dev tenant identity)
 
-Creates a durable single-run `directory_expire` task for the authenticated caller. The task targets only the caller's own directory and accepts no target account or user parameter. Outside dev mode, ROOT API keys and trusted-mode requests without a tenant identity are rejected. `events` covers the caller's own and own peers' event-memory calendar directories (`YYYY/MM/DD`); only whole day directories strictly earlier than the cutoff date are deleted, while the cutoff day is retained. `sessions` covers whole caller-owned session directories, including archives, on a best-effort basis without an outer session tree lock. `all` expands to the implemented scopes.
+Creates a durable single-run `directory_expire` task for the authenticated caller. The task targets only the caller's own directory and accepts no target account or user parameter. Outside dev mode, ROOT API keys and trusted-mode requests without a tenant identity are rejected. `events` covers the caller's own and own peers' event-memory calendar directories (`YYYY/MM/DD`); event directory labels preserve message wall-clock dates, so cleanup deletes only whole-day directories earlier than the UTC day before the cutoff date, while the cutoff date and its preceding UTC day are retained. `sessions` covers whole caller-owned session directories, including archives, on a best-effort basis without an outer session tree lock. `all` expands to the implemented scopes.
 
 `older_than` accepts a positive whole number of days (for example `1d`); the cutoff is frozen at submission so retries do not recalculate it. Tasks do not maintain a TTL index or rely on a built-in scheduler. Completion reports `result.scopes.<scope>` with `scanned`, `deleted`, `skipped`, and `failed` (plus up to 20 `errors`). Use the task query/cancel APIs for progress and cancellation. CLI: `ov task emit --task-type directory_expire --args '{"scope":"all","older_than":"1d"}'`.
 
@@ -218,7 +218,7 @@ Creates a durable single-run `directory_expire` task for the authenticated calle
 | Parameter | In | Type | Required | Default | Description |
 |---|---|---|---|---|---|
 | `task_type` | Body | string | Yes | — | Task type; currently `directory_expire` |
-| `args` | Body | object | Yes | — | Task-specific arguments |
+| `args` | Body | object | No | `{}` | Task-specific arguments |
 
 For `directory_expire`, `args` contains:
 
@@ -250,7 +250,7 @@ curl -X POST http://localhost:1933/api/v1/tasks/emit \
 }
 ```
 
-**Response fields**: Returns HTTP `202` with a task record; use `result.task_id` for later status queries or cancellation. The completion result is described under Get Task. Unknown top-level fields and unknown fields inside `args` are rejected rather than ignored. Errors: `403 PERMISSION_DENIED` for ROOT outside dev mode or a trusted request without tenant identity; `400 INVALID_ARGUMENT` for an unsupported `task_type` or invalid task arguments; validation errors for malformed/unknown fields use the standard validation response.
+**Response fields**: Returns HTTP `202` with a task record; use `result.task_id` for later status queries or cancellation. The completion result is described under Get Task. Unknown top-level fields and unknown fields inside `args` are rejected rather than ignored. Errors: `403 PERMISSION_DENIED` for ROOT outside dev mode; `400 INVALID_ARGUMENT` for a trusted request without tenant identity or an unsupported `task_type`/invalid task arguments; validation errors for malformed/unknown fields use the standard validation response.
 
 ### Get Task
 

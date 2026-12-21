@@ -103,7 +103,7 @@ class QueueManager:
     COMPILE_TARGET_TAG = "CompileTargetTag"
     SESSION_COMMIT = "SessionCommit"
     EXTERNAL_TASK = "ExternalTask"
-    # Directory maintenance is destructive and globally serialized across scopes.
+    # Directory maintenance is destructive and serialized per queue worker across scopes.
     DIRECTORY_TASK = "DirectoryTask"
     # Account and user cleanup share one consumer. Retain the persisted name
     # so user cleanup messages queued before this change resume in place.

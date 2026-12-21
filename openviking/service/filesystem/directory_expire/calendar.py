@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, AsyncIterator
 
 from openviking.core.namespace import canonical_user_root
@@ -36,15 +36,30 @@ class CalendarCleanup:
         self._fs = fs
         self._page_size = page_size
 
-    async def collect_roots(self, ctx: "RequestContext") -> list[str]:
+    async def collect_roots(
+        self,
+        ctx: "RequestContext",
+        stats: ScopeStats | None = None,
+    ) -> list[str]:
         """Return the caller's own events root plus one root per own peer."""
 
         user_root = canonical_user_root(ctx)
         roots = [f"{user_root}/memories/events"]
-        async for _, peers_uri in self._iter_child_dirs(
-            f"{user_root}/peers", ctx, single_page=True
-        ):
-            roots.append(f"{peers_uri}/memories/events")
+        try:
+            async for _, peers_uri in self._iter_child_dirs(
+                f"{user_root}/peers", ctx, single_page=True
+            ):
+                roots.append(f"{peers_uri}/memories/events")
+        except Exception as exc:
+            if stats is None:
+                raise
+            peers_root = f"{user_root}/peers"
+            stats.add_error(peers_root, str(exc) or type(exc).__name__)
+            logger.info(
+                "Calendar expiry peer discovery failed uri=%s error_type=%s",
+                safe_uri_for_log(peers_root),
+                type(exc).__name__,
+            )
         return roots
 
     async def clean(
@@ -55,14 +70,19 @@ class CalendarCleanup:
     ) -> None:
         try:
             cutoff_date = datetime.fromtimestamp(cutoff_ms / 1000, tz=timezone.utc).date()
+            # Event directory labels come from message wall-clock timestamps and
+            # may retain a non-UTC offset. Keep one extra UTC day so a whole-day
+            # directory is removed only when every timestamp it can represent is
+            # already older than the cutoff.
+            delete_before_date = cutoff_date - timedelta(days=1)
         except (OverflowError, OSError, ValueError):
             # A very large older_than can produce a cutoff before the
             # representable calendar range; no real day directory can be older.
             logger.info("Calendar expiry cutoff is outside the supported date range")
             return
-        for root in await self.collect_roots(ctx):
+        for root in await self.collect_roots(ctx, stats):
             try:
-                await self._clean_root(root, ctx, cutoff_date, stats)
+                await self._clean_root(root, ctx, cutoff_date, delete_before_date, stats)
             except Exception as exc:
                 stats.add_error(root, str(exc) or type(exc).__name__)
                 logger.info(
@@ -76,6 +96,7 @@ class CalendarCleanup:
         root_uri: str,
         ctx: "RequestContext",
         cutoff_date: date,
+        delete_before_date: date,
         stats: ScopeStats,
     ) -> None:
         async for year_name, year_uri in self._iter_child_dirs(root_uri, ctx):
@@ -105,10 +126,11 @@ class CalendarCleanup:
                     except ValueError:
                         continue
                     stats.scanned += 1
-                    # A day directory is a whole-day unit. The cutoff day may
-                    # still contain records newer than the exact cutoff
-                    # timestamp, so only strictly earlier days are fully old.
-                    if day < cutoff_date:
+                    # A day directory is a whole-day unit. The cutoff date and
+                    # its preceding UTC day are retained because local-offset
+                    # event timestamps can place records after the cutoff in a
+                    # directory labeled with the previous UTC date.
+                    if day < delete_before_date:
                         expired_days.append(day_uri)
                     else:
                         stats.skipped += 1
