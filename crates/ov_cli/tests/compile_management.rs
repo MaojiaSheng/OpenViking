@@ -19,6 +19,14 @@ struct Request {
 }
 
 fn run(args: &[&str], responses: Vec<(u16, Value)>) -> (Output, Vec<Request>) {
+    run_with_config(args, responses, json!({}))
+}
+
+fn run_with_config(
+    args: &[&str],
+    responses: Vec<(u16, Value)>,
+    config_overrides: Value,
+) -> (Output, Vec<Request>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let server = thread::spawn(move || {
@@ -71,15 +79,17 @@ fn run(args: &[&str], responses: Vec<(u16, Value)>) -> (Output, Vec<Request>) {
     });
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("ovcli.conf");
-    fs::write(
-        &config,
-        json!({
-            "url": "${OPENVIKING_URL}", "api_key": "${OPENVIKING_API_KEY}",
-            "account": "acme", "user": "alice", "timeout": 5, "echo_command": true
-        })
-        .to_string(),
-    )
-    .unwrap();
+    let mut config_value = json!({
+        "url": "${OPENVIKING_URL}", "api_key": "${OPENVIKING_API_KEY}",
+        "account": "acme", "user": "alice", "timeout": 5, "echo_command": true
+    });
+    if let Some(overrides) = config_overrides.as_object() {
+        config_value
+            .as_object_mut()
+            .unwrap()
+            .extend(overrides.clone());
+    }
+    fs::write(&config, config_value.to_string()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_ov"))
         .current_dir(dir.path())
         .env("HOME", dir.path())
@@ -100,6 +110,62 @@ fn run(args: &[&str], responses: Vec<(u16, Value)>) -> (Output, Vec<Request>) {
 
 fn ok(result: &Value) -> (u16, Value) {
     (200, json!({"status": "ok", "result": result}))
+}
+
+#[test]
+fn command_echo_is_limited_to_table_output() {
+    let results = json!({"resources": [], "memories": [], "skills": []});
+    let entries = json!([]);
+    let matches = json!({"matches": [], "count": 0});
+    let cases = [
+        ("find example", "ov find", &results),
+        ("search example", "ov search", &results),
+        ("ls viking://resources", "ov ls", &entries),
+        ("tree viking://resources", "ov tree", &entries),
+        ("grep example --uri viking://resources", "ov grep", &matches),
+        ("glob *.md", "ov glob", &matches),
+    ];
+
+    for (command, echo_prefix, result) in cases {
+        let args: Vec<_> = command.split_whitespace().collect();
+        let mut table_args = args.clone();
+        table_args.extend(["-o", "table"]);
+        let (table, _) = run(&table_args, vec![ok(result)]);
+        assert!(table.status.success(), "{command}: {table:?}");
+        assert!(
+            String::from_utf8_lossy(&table.stdout).starts_with(&format!("cmd: {echo_prefix} ")),
+            "{command}: {table:?}"
+        );
+
+        let mut json_args = args.clone();
+        json_args.extend(["-o", "json"]);
+        let (output, _) = run(&json_args, vec![ok(result)]);
+        assert!(output.status.success(), "{command}: {output:?}");
+        assert!(output.stderr.is_empty(), "{command}: {output:?}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("cmd:"));
+        let data: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|err| panic!("{command}: {err}: {output:?}"));
+        assert_eq!(data, json!({"ok": true, "result": result}), "{command}");
+    }
+
+    let (output, _) = run_with_config(
+        &["find", "example"],
+        vec![ok(&results)],
+        json!({"output": "json"}),
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!({"ok": true, "result": results})
+    );
+
+    let (table, _) = run_with_config(
+        &["find", "example", "-o", "table"],
+        vec![ok(&results)],
+        json!({"output": "json"}),
+    );
+    assert!(table.status.success(), "{table:?}");
+    assert!(String::from_utf8_lossy(&table.stdout).starts_with("cmd: ov find "));
 }
 
 #[test]
